@@ -85,6 +85,15 @@ public static partial class ConfigValidator
             !cfg.Notifications.AdminEmail.Contains('@'))
             errors.Add("Admin email address is not valid.");
 
+        if (cfg.Notifications.TallyCheckMinutes is < 1 or > 60)
+            errors.Add("Tally check interval must be 1-60 minutes.");
+        if (Sync.TallyWatchPlanner.ParseThresholds(cfg.Notifications.TallyAlertMinutesBefore) is null)
+            errors.Add("Alert times before a sync must be minutes between 1 and 720, separated by commas (e.g. 60,30).");
+        if (cfg.Notifications.MissedSyncRetryMinutes is < 1 or > 120)
+            errors.Add("Retry interval after a missed sync must be 1-120 minutes.");
+        if (cfg.Notifications.MissedSyncRetryWindowMinutes is < 0 or > 720)
+            errors.Add("Retry period after a missed sync must be 0-720 minutes (0 = no retry).");
+
         if (errors.Count > 0)
             throw new ConfigValidationException("Configuration invalid:\n - " + string.Join("\n - ", errors));
     }

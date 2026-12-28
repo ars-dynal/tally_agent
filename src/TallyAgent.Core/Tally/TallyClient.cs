@@ -549,6 +549,12 @@ public sealed class TallyClient : IDisposable
         return buffer.ToArray();
     }
 
+    /// <summary>2.6.0: is anything listening on Tally's port? A bare connection
+    /// test: it sends Tally nothing and does not use the request gate, so the
+    /// Tally watch can call it every few minutes without touching Tally's UI
+    /// thread.</summary>
+    public Task<bool> IsListeningAsync(CancellationToken ct = default) => TryTcpProbeAsync(ct);
+
     private async Task<bool> TryTcpProbeAsync(CancellationToken ct)
     {
         try

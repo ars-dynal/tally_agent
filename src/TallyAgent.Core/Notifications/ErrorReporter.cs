@@ -28,7 +28,8 @@ public sealed class ErrorReporter(
     /// <summary>Log the error locally and, when critical, alert immediately.</summary>
     public async Task ReportAsync(ErrorCategory category, ErrorSeverity severity, string message,
         string? stackTrace = null, string? operation = null, string? dataset = null,
-        string? batchId = null, int retryCount = 0, CancellationToken ct = default)
+        string? batchId = null, int retryCount = 0, CancellationToken ct = default,
+        string? alertTitle = null)
     {
         message = SecretMasker.Scrub(message);
         stackTrace = stackTrace is null ? null : SecretMasker.Scrub(stackTrace);
@@ -71,10 +72,40 @@ public sealed class ErrorReporter(
 
         // Fallback / parallel: direct webhooks
         await webhooks.SendAsync(
-            $"Tally Agent Alert — {category}",
-            FormatAlertBody(report), ct);
+            alertTitle ?? $"Tally Agent Alert — {category}",
+            alertTitle is null ? FormatAlertBody(report) : message, ct);
 
         if (delivered) errorLog.MarkReported([id]);
+    }
+
+    /// <summary>2.6.0: tell people something that is NOT a failure ("Tally is
+    /// back"), at once, through the same channels as a critical alert. Nothing is
+    /// written to the local error log, so the Problems tab stays a list of
+    /// problems. <paramref name="key"/> makes each notice its own conversation
+    /// for the cloud's once-a-day throttle.</summary>
+    public async Task SendNoticeAsync(string category, string title, string message, string key,
+        CancellationToken ct = default)
+    {
+        message = SecretMasker.Scrub(message);
+        var report = new ErrorReportRequest
+        {
+            AgentId = config.Cloud.AgentId,
+            CompanyId = config.Cloud.CompanyId,
+            MachineName = Environment.MachineName,
+            CompanyName = config.Tally.Company,
+            Category = category,
+            // The cloud mails only "error" and "critical"; a notice has to be one
+            // of them to reach anybody.
+            Severity = "error",
+            Message = message,
+            TimestampUtc = DateTime.UtcNow.ToString("O"),
+            Operation = "tally-watch",
+            Dataset = key,
+            AgentVersion = AgentInfo.Version,
+        };
+        try { await api.ReportErrorAsync(report, ct); }
+        catch (Exception ex) { log.LogWarning("Cloud notice not delivered: {Msg}", SecretMasker.Scrub(ex.Message)); }
+        await webhooks.SendAsync(title, message, ct);
     }
 
     /// <summary>Send one grouped summary (called by ErrorSummaryWorker).</summary>

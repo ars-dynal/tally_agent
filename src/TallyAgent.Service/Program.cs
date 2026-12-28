@@ -100,12 +100,16 @@ try
         builder.Services.AddSingleton<ErrorReporter>();
         builder.Services.AddSingleton<DiagnosticsExporter>();
         builder.Services.AddSingleton<AgentState>();
+        builder.Services.AddSingleton(_ => new TallyWatchState());
+        builder.Services.AddSingleton<TallyWatchNotifier>();
 
         builder.Services.AddHostedService<SyncWorker>();
         builder.Services.AddHostedService<UploadWorker>();
         builder.Services.AddHostedService<HeartbeatWorker>();
         builder.Services.AddHostedService<ErrorSummaryWorker>();
         builder.Services.AddHostedService<DailyHealthWorker>();
+        builder.Services.AddHostedService<TallyWatchWorker>();
+        builder.Services.AddHostedService<ConfigWatchWorker>();
     }
 
     var host = builder.Build();
@@ -196,6 +200,10 @@ public sealed class AgentState
     public volatile bool CloudDegraded;
     public string? LastAttemptedSyncUtc;
     public string CurrentOperation = "starting";
+    /// <summary>2.6.0: goes up each time saved settings are applied to the
+    /// running service, so a worker that worked something out from the old
+    /// settings (the next sync time) knows to work it out again.</summary>
+    public volatile int ConfigGeneration;
 }
 
 public sealed class UnconfiguredWorker(ILogger<UnconfiguredWorker> log,

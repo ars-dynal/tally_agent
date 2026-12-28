@@ -555,7 +555,7 @@ public sealed class SyncEngine(
     // "never captured" once, and the next run re-sends Apr..Sep as new batches.
     // "_v6" since 2.5.3: Bills Payable joined the month-end step, so Apr..Oct are
     // captured once more (as 2.5.0 did for Bills Receivable).
-    private const string MonthEndCheckpointPrefix = "_month_end_v6:";
+    public const string MonthEndCheckpointPrefix = "_month_end_v6:";
     private const string MonthEndStepCheckpoint = "_month_end_step_v5";
 
     /// <summary>
@@ -712,7 +712,9 @@ public sealed class SyncEngine(
     }
 
     private const string FullYearRefreshStep = "_full_year_refresh_step";
-    private const string FullYearRefreshFrontier = "_full_year_refresh_frontier";
+    public const string FullYearRefreshFrontier = "_full_year_refresh_frontier";
+    /// <summary>The last pass that reached the end: LastFromDate..LastToDate, finished at LastSuccessUtc.</summary>
+    public const string FullYearRefreshComplete = "_full_year_refresh_complete";
 
     /// <summary>
     /// 2.5.1. Re-read, from the Day Book, every day of the financial year that the
@@ -759,12 +761,13 @@ public sealed class SyncEngine(
             return;
         }
         // Resume where the last night stopped; start over once the year is done.
+        // 2.6.0: a complete pass is followed by a NEW pass from the start of the
+        // year (FullYearRefreshPlanner has the defect this replaces).
         var fr = checkpoints.Get(FullYearRefreshFrontier, company);
-        var from = start;
-        if (SyncPlanner.TryParseIsoDate(fr?.LastToDate) is { } done && done >= start && done < end)
-            from = done.AddDays(1);
-        var last = from.AddDays(Math.Max(1, s.FullYearRefreshMaxDays) - 1);
-        if (last > end) last = end;
+        var tonight = FullYearRefreshPlanner.Tonight(start, end, SyncPlanner.TryParseIsoDate(fr?.LastToDate),
+            fr is { FullSyncDone: true }, s.FullYearRefreshMaxDays);
+        if (tonight is null) return;
+        var (from, last) = tonight.Value;
         log.LogInformation("Full-year refresh: re-reading {From:dd-MMM-yyyy} to {To:dd-MMM-yyyy}", from, last);
 
         HashSet<string> bankLedgers;
@@ -802,6 +805,11 @@ public sealed class SyncEngine(
                     result.VoucherHeaders.Count, result.MinVoucherDate, result.MaxVoucherDate, "completed");
                 checkpoints.Upsert(new SyncCheckpoint(FullYearRefreshFrontier, company,
                     start.ToString("yyyy-MM-dd"), wt, null, DateTime.UtcNow.ToString("O"), wTo >= end));
+                // 2.6.0: when a pass reaches the end, keep what it covered and when,
+                // so the Manager and the heartbeat can say "last complete pass".
+                if (wTo >= end)
+                    checkpoints.Upsert(new SyncCheckpoint(FullYearRefreshComplete, company,
+                        start.ToString("yyyy-MM-dd"), wt, null, DateTime.UtcNow.ToString("O"), true));
                 days += wTo.DayNumber - wFrom.DayNumber + 1;
                 vouchersRead += result.VoucherHeaders.Count;
                 await Task.Delay(pause, ct);

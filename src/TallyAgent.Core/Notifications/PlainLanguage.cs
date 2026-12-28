@@ -31,6 +31,14 @@ public static class PlainLanguage
             "The company open in Tally is not the one the agent is configured for.",
             "Open the configured company, or change the company name in the agent's settings to match."),
 
+        ErrorCategory.TallyClosedBeforeSync => new(
+            "Tally was closed, or the company was not open, shortly before a scheduled sync.",
+            "Open TallyPrime on the server and load the company. Nothing else is needed; the sync then runs as planned."),
+
+        ErrorCategory.SyncMissedTallyClosed => new(
+            "A scheduled sync did not run because Tally stayed closed.",
+            "Open TallyPrime and load the company, then press Sync now, or wait for the next scheduled sync."),
+
         ErrorCategory.TallyActivePeriodTooNarrow => new(
             "Tally's books do not cover the dates the agent asked for, so there is nothing there to read.",
             "In Tally press Alt+F2 and widen the period to cover the range being extracted, then run again."),

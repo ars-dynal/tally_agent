@@ -79,6 +79,15 @@ public partial class ConfigWindow : Window
             if (dailyAt.Length > 0 && TallyAgent.Core.Sync.SyncSchedule.ParseDailyAt(dailyAt) is null)
                 throw new FormatException("Daily sync at must be HH:mm, or several separated by commas (e.g. 19:00, 21:30), or blank.");
             _config.Tally.DailySyncAt = dailyAt;
+            // 2.6.0: the whole-year re-read and the month-end reports run only
+            // after a sync inside the night window. A schedule with no time in
+            // it used to be saved in silence, and they never ran.
+            var nightWarning = TallyAgent.Core.Diagnostics.StatusBoardBuilder.NightWarning(
+                _config, TallyAgent.Core.Sync.SyncSchedule.ParseDailyTimes(dailyAt));
+            if (nightWarning.Length > 0 && MessageBox.Show(this,
+                    nightWarning + "\n\nSave these times anyway?",
+                    "Daily sync times", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                return;
             _config.Tally.IncrementalLookbackDays = int.Parse(LookbackBox.Text.Trim());
             _config.Tally.EnableSnapshots = SnapshotsCheck.IsChecked == true;
             // Always write every report explicitly, so what the window shows is

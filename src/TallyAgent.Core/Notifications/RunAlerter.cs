@@ -111,6 +111,16 @@ public sealed class RunAlerter(AgentConfig config, WebhookNotifier webhook, ILog
             "If credentials changed, update the API token in the agent's settings.",
             key: "queue-stuck", ct);
 
+    /// <summary>2.6.0: a Tally-watch message by direct e-mail, when SMTP is set
+    /// up on this machine. The cloud alert and the webhooks are sent by
+    /// ErrorReporter; this adds the mailbox without sending the webhook twice.</summary>
+    public async Task MailAsync(string title, string body, CancellationToken ct = default)
+    {
+        if (!SmtpConfigured) return;
+        try { await SendMailAsync(title, body, ct); }
+        catch (Exception ex) { log.LogWarning("Email alert failed ({Msg})", ex.Message); }
+    }
+
     private static string Local(string? utc) =>
         DateTime.TryParse(utc, null, System.Globalization.DateTimeStyles.RoundtripKind, out var t)
             ? t.ToLocalTime().ToString("dd MMM yyyy HH:mm") : "unknown";

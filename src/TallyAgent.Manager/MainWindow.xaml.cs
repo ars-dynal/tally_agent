@@ -16,11 +16,14 @@ using TallyAgent.Core.Tally;
 namespace TallyAgent.Manager;
 
 /// <summary>
-/// The console answers four questions, in this order:
-///   1. Is it healthy?              — one colour, one sentence
-///   2. What did the last run do?   — including which datasets did NOT load
-///   3. What has been sent?         — "how do I know the data got there?"
-///   4. What happened before?       — successes included, not only errors
+/// The console answers, top to bottom (2.6.0):
+///   1. What is true right now?     — one sentence, one colour, and what to do
+///   2. Tally, next sync, last sync, cloud — four boxes
+///   3. How far back is the agent really reading?
+///   4. What ran, what was sent, what went wrong
+///
+/// Every sentence comes from StatusBoardBuilder in Core, where it is tested;
+/// this file only puts the words on the screen.
 ///
 /// The version it replaces showed "datasets 14/30" without saying which 16
 /// failed, "Uploaded today: 9" without saying nine of what, and an activity id
@@ -41,7 +44,8 @@ public partial class MainWindow : Window
         // The title bar and the banner both carry it; the installer stamps the
         // same constant, so the number can never disagree with the binaries.
         Title = $"Tally BigQuery Agent  v{AgentInfo.Version}";
-        VersionText.Text = $"Agent v{AgentInfo.Version} · service {AgentInfo.ServiceName}";
+        VersionText.Text = $"Version {AgentInfo.Version}";
+        MachineText.Text = $"Tally BigQuery Agent · {Environment.MachineName}";
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _refreshTimer.Tick += (_, _) => Refresh();
         Loaded += (_, _) => { LoadBackend(); Refresh(); _refreshTimer.Start(); };
@@ -57,7 +61,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            SetHealth("Not configured", ex.Message, Warn);
+            SetHealth("The settings could not be read.", ex.Message, "warn");
         }
     }
 
@@ -65,12 +69,35 @@ public partial class MainWindow : Window
     private static readonly Brush Bad = new SolidColorBrush(Color.FromRgb(0xA4, 0x26, 0x2C));
     private static readonly Brush Warn = new SolidColorBrush(Color.FromRgb(0xB7, 0x6E, 0x00));
     private static readonly Brush Busy = new SolidColorBrush(Color.FromRgb(0x00, 0x5A, 0x9E));
+    private static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(0x55, 0x55, 0x55));
+    private static readonly Brush Ink = new SolidColorBrush(Color.FromRgb(0x20, 0x20, 0x20));
 
-    private void SetHealth(string headline, string detail, Brush colour)
+    private static Brush Tone(string tone) => tone switch
+    {
+        "good" => Good, "bad" => Bad, "warn" => Warn, "busy" => Busy, "muted" => Muted, _ => Ink,
+    };
+
+    /// <summary>The banner is tinted as well as worded, so "Tally is closed" is
+    /// seen from across the room.</summary>
+    private static Brush Tint(string tone) => new SolidColorBrush(tone switch
+    {
+        "good" => Color.FromRgb(0xDF, 0xF6, 0xDD),
+        "bad" => Color.FromRgb(0xFD, 0xE7, 0xE9),
+        "warn" => Color.FromRgb(0xFF, 0xF4, 0xCE),
+        "busy" => Color.FromRgb(0xDE, 0xEC, 0xF9),
+        _ => Color.FromRgb(0xF3, 0xF3, 0xF3),
+    });
+
+    private void SetHealth(string headline, string detail, string tone, string alertLine = "")
     {
         HealthText.Text = headline;
-        HealthText.Foreground = colour;
+        HealthText.Foreground = tone == "good" ? Ink : Tone(tone);
         HealthDetail.Text = detail;
+        HealthDetail.Visibility = detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        AlertLine.Text = alertLine;
+        AlertLine.Visibility = alertLine.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        HealthBanner.Background = Tint(tone);
+        HealthBanner.BorderBrush = tone is "good" or "bad" or "warn" or "busy" ? Tone(tone) : Muted;
     }
 
     private static string Local(string? utc) =>
@@ -86,7 +113,7 @@ public partial class MainWindow : Window
             var progress = SyncProgressStore.Read();
             var last = runs.Latest();
 
-            RefreshHealth(progress, last);
+            RefreshBoard(progress, last);
             RefreshLastRun(progress, last);
             RefreshDelivery(runs);
             RefreshHistory(runs);
@@ -95,85 +122,73 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            SetHealth("Cannot read the agent's status", ex.Message, Warn);
+            SetHealth("The agent's status could not be read.", ex.Message, "warn");
         }
     }
 
-    // ── 1. Is it healthy? ────────────────────────────────────────────────
-    private void RefreshHealth(SyncProgressSnapshot? p, RunRecord? last)
+    // ── 1–3. The sentence, the four boxes, how far back ──────────────────
+    private void RefreshBoard(SyncProgressSnapshot? progress, RunRecord? last)
     {
-        if (p is { Status: "running" })
-        {
-            SetHealth($"Running — {Describe(p.Operation)}",
-                $"{p.Rows:N0} records so far, {p.DatasetsDone} of {p.DatasetsTotal} datasets" +
-                (p.WindowsTotal > 0 ? $", window {p.WindowsDone} of {p.WindowsTotal}" : "") +
-                $". Started {Local(p.StartedUtc)}.", Busy);
-            return;
-        }
+        if (_db is null) return;
+        List<SyncCheckpoint> checkpoints;
+        try { checkpoints = new CheckpointRepository(_db).All(); } catch { checkpoints = []; }
+        QueueStats? queue;
+        try { queue = new BatchQueueRepository(_db).GetStats(); } catch { queue = null; }
 
-        if (last is null)
-        {
-            SetHealth("No sync has run yet",
-                "Press “Sync now” once Tally is open and the settings are filled in.", Warn);
-            return;
-        }
+        _watch = TallyWatchStore.Read();
+        var board = StatusBoardBuilder.Build(_config ?? new AgentConfig(), _watch, progress, last,
+            checkpoints, queue, ServiceRunning(), DateTime.Now);
 
-        var missing = last.DatasetsAttempted - last.DatasetsSucceeded;
-        switch (last.Status)
-        {
-            case "success" when last.DatasetsAttempted == 0:
-                SetHealth($"Healthy — Tally unchanged; checked {Local(last.FinishedUtc)}",
-                    $"No changes in Tally since the last sync, so nothing was loaded ({last.Mode} run).", Good);
-                break;
+        SetHealth(board.Headline, board.Detail, board.Tone, board.AlertLine);
+        SetTile(TallyValue, TallyLine1, TallyLine2, board.Tally);
+        SetTile(NextValue, NextLine1, NextLine2, board.NextSync);
+        SetTile(LastValue, LastLine1, LastLine2, board.LastSync);
+        SetTile(CloudValue, CloudLine1, CloudLine2, board.Cloud);
 
-            case "success":
-                SetHealth($"Healthy — last sync completed {Local(last.FinishedUtc)}, " +
-                          $"all {last.DatasetsSucceeded} datasets",
-                    $"{last.RecordsQueued:N0} records, {last.Mode} run" +
-                    (last.WindowFrom is null ? "" : $", {last.WindowFrom} to {last.WindowTo}") + ".", Good);
-                break;
+        CoverDaily.Text = board.CoverDaily;
+        CoverYear.Text = board.CoverYear;
+        CoverYear.Foreground = board.CoverYearTone == "warn" ? Warn : Ink;
+        CoverMonthEnd.Text = board.CoverMonthEnd;
+        CoverWarning.Text = board.CoverWarning;
+        CoverWarning.Visibility = board.CoverWarning.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
-            case "partial":
-                SetHealth($"Incomplete — last sync at {Local(last.FinishedUtc)} loaded " +
-                          $"{last.DatasetsSucceeded} of {last.DatasetsAttempted} datasets, " +
-                          $"{missing} did not load",
-                    "See the “Last run” tab for which ones and why.", Warn);
-                break;
-
-            case "running":
-                SetHealth("A sync is in progress", $"Started {Local(last.StartedUtc)}.", Busy);
-                break;
-
-            case "abandoned":
-                SetHealth($"Interrupted — the run started {Local(last.StartedUtc)} did not finish",
-                    "The service stopped mid-run. It resumes from its checkpoint; no data is lost.", Warn);
-                break;
-
-            default:
-                SetHealth($"Failed — last sync at {Local(last.FinishedUtc)}" +
-                          (missing > 0 ? $", {missing} datasets not loaded" : ""),
-                    FirstPlainReason(last) ?? last.ErrorMessage ?? "See the “Problems” tab.", Bad);
-                break;
-        }
+        var admin = _config?.Notifications.AdminEmail;
+        ServiceText.Text =
+            (_serviceRunning switch { true => "Service running.", false => "Service STOPPED.", _ => "" }) +
+            (string.IsNullOrWhiteSpace(admin) ? "" : $" Alerts go to {admin}.");
     }
 
-    private static string? FirstPlainReason(RunRecord r) =>
-        r.Failures().Count > 0 ? $"{r.Failures()[0].Dataset}: {r.Failures()[0].Reason}" : null;
-
-    /// <summary>"extract:ledgers" is not a sentence.</summary>
-    private static string Describe(string operation)
+    private static void SetTile(System.Windows.Controls.TextBlock value, System.Windows.Controls.TextBlock line1,
+        System.Windows.Controls.TextBlock line2, StatusTile tile)
     {
-        if (operation.StartsWith("extract:vouchers", StringComparison.OrdinalIgnoreCase))
-            return "reading vouchers from Tally " + operation[(operation.IndexOf(' ') + 1)..];
-        if (operation.StartsWith("extract:", StringComparison.OrdinalIgnoreCase))
-            return "reading " + operation["extract:".Length..].Replace('_', ' ') + " from Tally";
-        return operation switch
-        {
-            "preflight" => "checking Tally is reachable",
-            "idle" => "idle",
-            _ => operation,
-        };
+        value.Text = tile.Value;
+        value.Foreground = tile.Tone == "good" ? Ink : Tone(tile.Tone);
+        line1.Text = tile.Line1;
+        line2.Text = tile.Line2;
     }
+
+    private TallyWatchSnapshot? _watch;
+    private bool? _serviceRunning;
+    private DateTime _serviceCheckedUtc = DateTime.MinValue;
+
+    /// <summary>Is the Windows service running? Asked every ten seconds at most.
+    /// Null when it cannot be told (not installed, no rights): then the screen
+    /// claims nothing about the service.</summary>
+    private bool? ServiceRunning()
+    {
+        if (DateTime.UtcNow - _serviceCheckedUtc < TimeSpan.FromSeconds(10)) return _serviceRunning;
+        _serviceCheckedUtc = DateTime.UtcNow;
+        try
+        {
+            using var sc = new System.ServiceProcess.ServiceController(AgentInfo.ServiceName);
+            _serviceRunning = sc.Status is System.ServiceProcess.ServiceControllerStatus.Running
+                or System.ServiceProcess.ServiceControllerStatus.StartPending;
+        }
+        catch { _serviceRunning = null; }
+        return _serviceRunning;
+    }
+
+    private static string Describe(string operation) => StatusBoardBuilder.Describe(operation);
 
     // ── 2. What did the last run do? ─────────────────────────────────────
     private void RefreshLastRun(SyncProgressSnapshot? p, RunRecord? last)
@@ -182,7 +197,12 @@ public partial class MainWindow : Window
             ? $"In progress: {Describe(p.Operation)} — {p.Rows:N0} records so far."
             : "";
 
-        if (last is null) { LastRunSummary.Text = "Nothing has run yet."; return; }
+        if (last is null)
+        {
+            LastRunSummary.Text = "Nothing has run yet.";
+            FailedBox.Visibility = Visibility.Collapsed;
+            return;
+        }
 
         LastRunHeading.Text = $"Last run — {last.Mode}, {last.Status}";
         var took = last.Duration is { } d ? $"{d.TotalMinutes:F0} min" : "—";
@@ -195,6 +215,7 @@ public partial class MainWindow : Window
 
         var failures = last.Failures();
         FailedGrid.ItemsSource = failures.Select(f => new { f.Dataset, f.Reason }).ToList();
+        FailedBox.Visibility = failures.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         NoFailuresText.Visibility = failures.Count == 0 && last.Status == "success"
             ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -219,7 +240,7 @@ public partial class MainWindow : Window
         {
             Started = Local(r.StartedUtc),
             r.Mode,
-            Window = r.WindowFrom is null ? "masters/reports" : $"{r.WindowFrom} → {r.WindowTo}",
+            Window = r.WindowFrom is null ? "masters and reports only" : $"{r.WindowFrom} to {r.WindowTo}",
             Datasets = $"{r.DatasetsSucceeded}/{r.DatasetsAttempted}",
             Records = r.RecordsQueued.ToString("N0"),
             Duration = r.Duration is { } d ? $"{d.TotalMinutes:F0}m" : "—",
@@ -229,31 +250,49 @@ public partial class MainWindow : Window
         }).ToList();
     }
 
-    // ── errors in plain language ─────────────────────────────────────────
+    // ── problems: one row per kind, in plain language ────────────────────
     private void RefreshProblems()
     {
         if (_db is null) return;
         var rows = new List<object>();
+        var recent = 0;
+        var since = DateTime.UtcNow.AddDays(-7).ToString("O");
+        var dayAgo = DateTime.UtcNow.AddDays(-1);
         using var conn = _db.Open();
         using var cmd = conn.CreateCommand();
+        // The same problem every five minutes is ONE problem: show it once, with
+        // when it started, when it was last seen and how many times.
         cmd.CommandText =
-            "SELECT ts_utc, category, message FROM error_log ORDER BY ts_utc DESC LIMIT 40";
+            "SELECT category, MIN(ts_utc), MAX(ts_utc), COUNT(*) FROM error_log " +
+            "WHERE ts_utc >= $since GROUP BY category ORDER BY MAX(ts_utc) DESC LIMIT 40";
+        cmd.Parameters.AddWithValue("$since", since);
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
-            var explanation = PlainLanguage.Describe(r.GetString(1));
-            rows.Add(new { When = Local(r.GetString(0)), explanation.What, explanation.Action });
+            var explanation = PlainLanguage.Describe(r.GetString(0));
+            var lastSeen = r.GetString(2);
+            if (DateTime.TryParse(lastSeen, null, System.Globalization.DateTimeStyles.RoundtripKind, out var t)
+                && t.ToUniversalTime() >= dayAgo) recent++;
+            rows.Add(new
+            {
+                First = Local(r.GetString(1)), Last = Local(lastSeen), Seen = r.GetInt64(3).ToString("N0"),
+                explanation.What, explanation.Action,
+            });
         }
         ErrorGrid.ItemsSource = rows;
+        ProblemsTab.Header = recent == 0 ? "Problems" : $"Problems ({recent} in the last day)";
     }
 
     private void RefreshButtons()
     {
         var lookback = _config?.Tally.IncrementalLookbackDays ?? 7;
         var from = DateTime.Today.AddDays(-lookback);
+        var notReady = _config?.Notifications.TallyWatchEnabled == true && _watch is not null
+                       && TallyWatchPlanner.IsNotReady(_watch.Readiness);
+        SyncNowBtn.Content = notReady ? "Sync now (needs Tally)" : "Sync now";
         SyncNowBtn.ToolTip =
-            $"Reads {from:dd MMM yyyy} to {DateTime.Today:dd MMM yyyy} — the last {lookback} days " +
-            "plus anything missed since the last run. Usually under a minute.";
+            $"Reads {from:dd MMM yyyy} to {DateTime.Today:dd MMM yyyy}: the last {lookback} days " +
+            "plus anything missed since the last run.";
     }
 
     // ── actions ──────────────────────────────────────────────────────────
@@ -263,11 +302,10 @@ public partial class MainWindow : Window
         var from = DateTime.Today.AddDays(-lookback);
         if (MessageBox.Show(this,
                 $"Read {from:dd MMM yyyy} to {DateTime.Today:dd MMM yyyy} from Tally?\n\n" +
-                "This is the routine catch-up: recent vouchers, masters and the daily reports. " +
-                "It normally takes under a minute.",
+                "This is the routine catch-up: recent vouchers, masters and the daily reports.",
                 "Sync now", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
             return;
-        WriteTrigger("sync-now", "Sync requested — the service will start within a few seconds.");
+        WriteTrigger("sync-now", "Sync requested. The service starts it within a few seconds.");
     }
 
     private void FullResync_Click(object sender, RoutedEventArgs e)
@@ -282,7 +320,7 @@ public partial class MainWindow : Window
                 "Continue?",
                 "Full re-extract", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
-        WriteTrigger("force-full", "Full re-extract requested — the service will restart the history walk.");
+        WriteTrigger("force-full", "Re-read of all history requested. The service starts it within a few seconds.");
     }
 
     private void WriteTrigger(string name, string message)
@@ -306,9 +344,17 @@ public partial class MainWindow : Window
             using var client = new TallyClient(_config.Tally, NullLogger<TallyClient>.Instance);
             var probe = await client.ProbeAsync();
             FooterText.Text = probe.Ok
-                ? $"Tally is reachable. Open companies: {string.Join(", ", probe.Companies)}"
-                : $"Tally: {PlainLanguage.Describe(probe.Category ?? ErrorCategory.TallyNotRunning).What} " +
+                ? $"Tally is open. Company: {string.Join(", ", probe.Companies)}"
+                : $"{PlainLanguage.Describe(probe.Category ?? ErrorCategory.TallyNotRunning).What} " +
                   PlainLanguage.Describe(probe.Category ?? ErrorCategory.TallyNotRunning).Action;
+            // Ask the service to look as well, so the box at the top is current.
+            try
+            {
+                AgentInfo.EnsureDirectories();
+                File.WriteAllText(Path.Combine(AgentInfo.TriggerDir, "check-tally.trigger"),
+                    DateTime.UtcNow.ToString("O"));
+            }
+            catch { /* the box catches up at the next routine look */ }
         }
         catch (Exception ex) { FooterText.Text = $"Tally test failed: {ex.Message}"; }
     }
@@ -349,8 +395,16 @@ public partial class MainWindow : Window
         if (new ConfigWindow { Owner = this }.ShowDialog() == true)
         {
             LoadBackend();
-            FooterText.Text = "Settings saved — the service is restarting to pick them up.";
+            FooterText.Text = "Settings saved. The service applies them within a minute. " +
+                              "A change to where Tally or the cloud is makes the service restart itself.";
         }
+    }
+
+    private void More_Click(object sender, RoutedEventArgs e)
+    {
+        MoreMenu.PlacementTarget = MoreBtn;
+        MoreMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+        MoreMenu.IsOpen = true;
     }
 
     private void Logs_Click(object sender, RoutedEventArgs e)

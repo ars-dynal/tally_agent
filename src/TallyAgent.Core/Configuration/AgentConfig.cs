@@ -255,6 +255,24 @@ public sealed class NotificationSettings
     /// <summary>Minutes without progress before a running sync counts as
     /// stalled. The 4-Sep stall sat frozen for far longer than this.</summary>
     [JsonPropertyName("stalledAfterMinutes")] public int StalledAfterMinutes { get; set; } = 20;
+
+    // ── Tally watch (2.6.0) ────────────────────────────────────────────
+    // Before 2.6.0 Tally was looked at only when a sync started, and "Tally is
+    // not running" went out in the hourly summary: the mail arrived after the
+    // sync had already failed. The watch looks at Tally on its own timer and
+    // warns BEFORE the sync, while there is still time to open it.
+    /// <summary>Look at Tally between syncs and warn before a scheduled sync
+    /// when it is closed. Off switch.</summary>
+    [JsonPropertyName("tallyWatchEnabled")] public bool TallyWatchEnabled { get; set; } = true;
+    /// <summary>Minutes between looks at Tally (a connection test; no data is asked for).</summary>
+    [JsonPropertyName("tallyCheckMinutes")] public int TallyCheckMinutes { get; set; } = 5;
+    /// <summary>How long before a scheduled sync the "Tally is closed" alerts go
+    /// out, in minutes, comma separated. One alert per value per sync.</summary>
+    [JsonPropertyName("tallyAlertMinutesBefore")] public string TallyAlertMinutesBefore { get; set; } = "60,30";
+    /// <summary>When a scheduled sync finds Tally closed: try again every this many minutes.</summary>
+    [JsonPropertyName("missedSyncRetryMinutes")] public int MissedSyncRetryMinutes { get; set; } = 10;
+    /// <summary>...for this long after the scheduled time, then one "sync missed" alert.</summary>
+    [JsonPropertyName("missedSyncRetryWindowMinutes")] public int MissedSyncRetryWindowMinutes { get; set; } = 90;
 }
 
 public sealed class AdvancedSettings

@@ -34,6 +34,13 @@ public enum ErrorCategory
     /// a date-scoped mechanism that must never happen, so it means the scoping
     /// mechanism has regressed - not that the data is odd.</summary>
     TallyWindowNotHonoured,
+    /// <summary>2.6.0: Tally is closed (or the company is not open) shortly before a
+    /// scheduled sync. Sent at once, before the sync, so somebody can open Tally in
+    /// time. Appended so no existing ordinal shifts.</summary>
+    TallyClosedBeforeSync,
+    /// <summary>2.6.0: a scheduled sync did not run because Tally stayed closed
+    /// through the whole retry period.</summary>
+    SyncMissedTallyClosed,
 }
 
 public enum ErrorSeverity { Warning, Error, Critical }

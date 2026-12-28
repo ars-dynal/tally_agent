@@ -1,5 +1,69 @@
 # Changelog
 
+## 2.6.0 - Whole-year re-read restarts each night; Tally-closed alerts before a sync; new Manager screen
+
+**1. The nightly whole-year re-read never restarted (data loss).** The step
+resumed from its frontier whenever the frontier was before `end`, and `end`
+moves forward one day every night. So the night after the first COMPLETE pass
+the frontier was again "before end" by one day: the step read that single day,
+reported success, and never started the year again. From 20 Nov 2026 nothing
+older than the lookback was re-read. Two purchase bills dated 11-Oct-2026,
+entered in late December, never reached the cloud; a bill allocation changed on
+an 18-Nov-2026 payment was missed the same way. `FullYearRefreshPlanner` now
+decides the night's range: a pass that reached the end is complete and the next
+night starts again from the start of the financial year; a pass that stopped
+early resumes. A new checkpoint, `_full_year_refresh_complete`, records what the
+last complete pass covered and when. NOTE: this makes the step read the whole
+year every night, as 2.5.1 intended (`fullYearRefreshMaxDays`, default 400,
+spreads it over several nights if that is too much for one).
+
+**2. "Tally is closed" is now said BEFORE the sync, not after.** Tally was looked
+at only when a sync started, and `TallyNotRunning` went out in the hourly
+summary, after the sync had failed (26 such reports, 11 Nov to 21 Dec). A new
+Tally watch looks every `tallyCheckMinutes` (5): a bare connection test, with
+the company checked only close to a sync or when something is already wrong.
+When Tally is not ready, alerts go out at once at `tallyAlertMinutesBefore`
+("60,30") before each scheduled sync, naming the sync and what to do; one
+"Tally is back" when it is ready again. A scheduled sync that finds Tally closed
+is no longer lost until the next scheduled time: it is retried every
+`missedSyncRetryMinutes` (10) for `missedSyncRetryWindowMinutes` (90) and runs
+late as soon as Tally answers; when the period ends, one "sync was missed"
+alert. After a missed sync, later syncs get no "at risk" alerts until Tally has
+been seen again, so a Tally left closed over a holiday is one "missed" mail per
+sync, not a mail every half hour. The heartbeat's `tally_connected` is now the
+present state. Off switch: `tallyWatchEnabled`. All settings are under
+`notifications`.
+
+**3. The Manager says what is true now.** One sentence at the top (red when a
+sync is at risk), four boxes (Tally now, next sync, last sync, cloud), and a
+panel "How far back the agent reads": the daily lookback, the last complete
+whole-year pass, the month-ends held. Problems are grouped, one row per kind
+with first seen, last seen and count. Five buttons; the rarely used ones are
+under More. Every sentence is built in `StatusBoardBuilder` (Core) and tested.
+
+**4. Saved settings take effect.** The service read config.json once at start
+while the Manager said "the service is restarting to pick them up". The service
+now notices a saved file: schedule, lookback, datasets and alert settings apply
+within a minute without a restart; a change to the Tally or cloud connection
+makes the service stop with a failure code so Windows restarts it. Never during
+a sync. Settings also warns before saving sync times with none inside the night
+window (21:00 to 07:00): with such a schedule the whole-year re-read and the
+month-end reports never ran, silently.
+
+**5. Daily health summary.** It now carries the three coverage lines and reports
+DEGRADED when no complete whole-year pass has finished for 36 hours. It is sent
+with severity `warning`: the cloud answers HTTP 422 to `info`, so a HEALTHY
+summary could not arrive before.
+
+Prove by hand before tagging: (a) the morning after the first night, the
+Manager shows "Whole year, each night: 1 Apr to <lookback start - 1>, complete
+<last night>" and the cloud has the 11-Oct-2026 bills of Manly Silicon Steel
+(MSS/26-2712070) and Shrinwas Sales (3648); (b) with Tally closed 70 minutes
+before a scheduled sync on a test machine: two alerts, then "Tally is back"
+after opening it, and the sync runs; (c) Tally left closed through a sync:
+retries in the log every 10 minutes, the late run when Tally is opened, and
+with Tally kept closed one "missed" alert at the end of the period.
+
 ## 2.5.4 - Detailed Trial Balance every sync: lines Tally computes reach the cloud
 
 The nightly tie-out (23 Nov 2026) showed 7 deviations from one cause: Tally's
